@@ -39,6 +39,7 @@ LayerM1=input(11,0)
 LayerM2=input(12,0)
 LayerMLOpen=input(13,0)
 LayerDeepTrench=input(201,0)
+LayerSEM=input(200,0)
 #LayerVC=input(40,0)
 #LayerN=input(20,0)
 #LayerNpp=input(24,0)
@@ -54,6 +55,11 @@ LayerDeepTrench=input(201,0)
 # make sure the devices are within the floor plan layer region;
 LayerSi.outside(LayerFP).output("Boundary","devices are out of boundary")
 LayerSiN.outside(LayerFP).output("Boundary","devices are out of boundary")
+
+# SEM image requests (200/0): must be rectangles with a 4:3 aspect ratio (e.g., 4 x 3 um),
+# otherwise the image will not match the drawn field of view.
+LayerSEM.non_rectangles.output("SEM_shape","SEM image request must be a rectangle")
+LayerSEM.rectangles.without_bbox_aspect_ratio(1.32..1.35).output("SEM_aspect","SEM image request must have a 4:3 aspect ratio (e.g., 4 x 3 um)")
 
 #################
 # physical checks
