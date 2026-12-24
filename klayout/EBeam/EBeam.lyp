@@ -52,7 +52,7 @@
   <animation>0</animation>
   <name>Si</name>
   <source>1/0@1</source>
-  <width>2.0</width>
+  <width>2</width>
   </group-members>
  
   <group-members>
@@ -69,7 +69,7 @@
   <animation>0</animation>
   <name>SiN</name>
   <source>4/0@1</source>
-  <width>2.0</width>
+  <width>2</width>
   </group-members>
  
   <group-members>
@@ -104,7 +104,7 @@
   <animation>0</animation>
   <name>Si_Litho193nm</name>
   <source>1/69@1</source>
-  <width>2.0</width>
+  <width>2</width>
   </group-members>
 
  <group-members>
@@ -169,7 +169,7 @@
 	<fill-color>#7000FF</fill-color>
 	<frame-brightness>0</frame-brightness>
 	<transparent>false</transparent>
-	<width>0.0</width>
+	<width>0</width>
 	<fill-brightness>0</fill-brightness>
   </group-members>
  <group-members>
