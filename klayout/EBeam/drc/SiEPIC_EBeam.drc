@@ -25,6 +25,7 @@ LayerM1=input(11,0)
 LayerM2=input(12,0)
 LayerMLOpen=input(13,0)
 LayerDeepTrench=input(201,0)
+LayerSEM=input(200,0)
 #LayerVC=input(40,0)
 #LayerN=input(20,0)
 #LayerNpp=input(24,0)
@@ -41,6 +42,12 @@ output(overlaps, "Devices","Devices cannot be overlapping")
 LayerSi.outside(LayerFP).output("Boundary","devices are out of boundary")
 LayerSiN.outside(LayerFP).output("Boundary","devices are out of boundary")
 
+# SEM image requests (200/0) define the exact imaging field of view: they must be rectangles,
+# landscape with a 4:3 width-to-height ratio (e.g., 4 um wide x 3 um tall), and at least 500 nm wide.
+LayerSEM.non_rectangles.output("SEM_shape","SEM image request must be a rectangle")
+LayerSEM.rectangles.without_relative_height(0.74..0.76).output("SEM_aspect","SEM image request must be 4:3 width-to-height, landscape (e.g., 4 um wide x 3 um tall)")
+LayerSEM.rectangles.with_bbox_width(0, 0.5).output("SEM_width","SEM image request minimum width violation; min 500 nm")
+
 #################
 # physical checks
 #################
@@ -48,10 +55,10 @@ LayerSiN.outside(LayerFP).output("Boundary","devices are out of boundary")
 tol = 1e-3  # users typically shoot for exactly the min features
             # for curves, this leads to lots of false errors.
 
-# minimum feature size of Si is 70 nm and minimum exclusion between Si is 70 nm
-LayerSi.width(0.07-tol, angle_limit(80)).output("Si_width","Si minimum feature size violation; min 60 nm")
+# minimum feature size of Si is 60 nm and minimum spacing between Si is 70 nm (ANT NanoSOI, layer 1 full etch: https://www.appliednt.com/nanosoi/sys/resources/rules/ )
+LayerSi.width(0.06-tol, angle_limit(80)).output("Si_width","Si minimum feature size violation; min 60 nm")
 #LayerSip6nm.width(0.07-tol, angle_limit(80)).output("Sip6nm_width","Si minimum feature size violation; min 60 nm")
-LayerSi.space(0.07-tol, angle_limit(80)).output("Si_space","Si minimum space violation; min 60 nm")
+LayerSi.space(0.07-tol, angle_limit(80)).output("Si_space","Si minimum space violation; min 70 nm")
 #LayerSip6nm.space(0.07-tol, angle_limit(80)).output("Sip6nm_space","Si minimum space violation; min 60 nm")
 
 # minimum feature size of SiN is 120 nm and minimum exclusion between Si is 120 nm
