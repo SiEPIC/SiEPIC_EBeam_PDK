@@ -1,0 +1,103 @@
+name: Create SiEPIC Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version increment
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+        required: true
+      preview:
+        description: Validate and build without creating a release
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: siepic-create-release
+  cancel-in-progress: false
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" || {
+            echo 'Run from the default branch only.'; exit 1;
+          }
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test release version script
+        run: python .github/scripts/test_bump_version.py
+      - name: Calculate and synchronize version
+        id: bump
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          version=$(python .github/scripts/bump_version.py --repo pdk bump --kind "$BUMP")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "## Proposed release: v$version" >> "$GITHUB_STEP_SUMMARY"
+          git diff --check
+          git diff --stat
+      - name: Install packaging tools
+        run: python -m pip install build twine
+      - name: Build and validate before creating release
+        working-directory: klayout
+        run: |
+          rm -rf dist
+          bash -e ./make_PyPI
+          python -m twine check dist/*
+          test -n "$(find dist -maxdepth 1 -name '*.whl' -print -quit)"
+          test -n "$(find dist -maxdepth 1 -name '*.tar.gz' -print -quit)"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - name: Run layout tests (Python 3.10)
+        run: |
+          python -m pip install klayout numpy scipy pytest pytest-cov SiEPIC
+          python -m pytest klayout/siepic_ebeam_pdk
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Run layout tests (Python 3.11)
+        run: |
+          python -m pip install klayout numpy scipy pytest pytest-cov SiEPIC
+          python -m pytest klayout/siepic_ebeam_pdk
+      - name: Commit, tag and create GitHub release
+        if: ${{ !inputs.preview }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- klayout/pyproject.toml klayout/grain.xml
+          git commit -m "Release v$VERSION"
+          git tag -a "v$VERSION" -m "Release v$VERSION"
+          # Do not overwrite existing tags or concurrent changes.
+          git push --atomic origin "HEAD:refs/heads/$DEFAULT_BRANCH" "refs/tags/v$VERSION"
+          gh release create "v$VERSION" --verify-tag --title "v$VERSION" --generate-notes
+          echo "Created v$VERSION" >> "$GITHUB_STEP_SUMMARY"
+      - name: Dispatch publishing for exact release tag
+        if: ${{ !inputs.preview }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          # A release created with GITHUB_TOKEN will not trigger release workflows.
+          gh workflow run python-publish.yml --ref "v$VERSION"
+          echo "Publishing dispatched for v$VERSION" >> "$GITHUB_STEP_SUMMARY"

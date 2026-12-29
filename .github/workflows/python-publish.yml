@@ -1,75 +1,106 @@
-# This workflow will upload a Python Package using Twine when a release is created
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-python#publishing-to-package-registries
-
-# This workflow uses actions that are not certified by GitHub.
-# They are provided by a third-party and are governed by
-# separate terms of service, privacy policy, and support
-# documentation.
-
 name: Upload Python Package
 
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: siepic-publish-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  deploy:
-
+  build:
     runs-on: ubuntu-latest
-
     steps:
-    - name: Check status of 'run-layout-tests.yml' workflow
-      id: check-status
-      env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: |
-          owner=$(echo $GITHUB_REPOSITORY | cut -d'/' -f1)
-          repo=$(echo $GITHUB_REPOSITORY | cut -d'/' -f2)
-          workflow_name="Run SiEPIC-Tools Layout tests"
-          
-          # Fetch the latest workflow run for 'Run SiEPIC-Tools Layout tests'
-          run_id=$(curl -s -H "Authorization: token $GITHUB_TOKEN" \
-            "https://api.github.com/repos/$owner/$repo/actions/workflows/run-layout-tests.yml/runs?status=completed&per_page=1" \
-            | jq -r '.workflow_runs[0].conclusion')
+      - name: Require a published release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REF_TYPE" = tag || { echo 'Select a release tag, not a branch.'; exit 1; }
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx false
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify versions match release tag
+        run: python .github/scripts/bump_version.py --repo pdk check --tag "$GITHUB_REF_NAME"
+      - name: Install packaging tools
+        run: python -m pip install build twine
+      - name: Build and validate distributions
+        working-directory: klayout
+        run: |
+          rm -rf dist
+          bash -e ./make_PyPI
+          python -m twine check dist/*
+          test -n "$(find dist -maxdepth 1 -name '*.whl' -print -quit)"
+          test -n "$(find dist -maxdepth 1 -name '*.tar.gz' -print -quit)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-distributions
+          path: klayout/dist/
+          if-no-files-found: error
 
-          echo "Workflow status: $run_id"
-          if [[ "$run_id" != "success" ]]; then
-            echo "Previous workflow did not succeed. Exiting."
-            exit 1
-          fi
+  layout-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.11']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install layout-test dependencies
+        run: python -m pip install klayout numpy scipy pytest pytest-cov SiEPIC
+      - name: Test exact release checkout
+        run: python -m pytest klayout/siepic_ebeam_pdk
 
-    - uses: actions/checkout@v4
-    - name: Set up Python
-      uses: actions/setup-python@v3
-      with:
-        python-version: '3.x'
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install build
-    - name: Build package
-      run: |
-        # python -m build
-        cd klayout
-        ./make_PyPI
-        cp -a dist ..
-    - name: Publish package
-      uses: pypa/gh-action-pypi-publish@27b31702a0e7fc50959f5ad993c78deac1bdfc29
-      with:
-        user: __token__
-        password: ${{ secrets.PYPI_API_TOKEN }}
-        
-    - name: Publish on KLayout Salt server
-      run: |
-          # Extract the tag from GITHUB_REF (e.g., 'refs/tags/v1.0.0' -> 'v1.0.0')
-          RELEASE_TAG=${GITHUB_REF#refs/tags/}
-          echo "Release tag: $RELEASE_TAG"
-          
-          # Use the tag in your script
-          # ./your-script.sh "$RELEASE_TAG"
-      
-          curl "https://sami.klayout.org/register_request?user=Lukas+Chrostowski&mail=lukasc%40ece.ubc.ca&provider=5&url_path=siepic%2FSiEPIC_EBeam_PDK.git%2Ftags%2F$RELEASE_TAG%2Fklayout&agree_terms=1"
-      
+  pypi:
+    needs: [build, layout-tests]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-distributions
+          path: dist/
+      - name: Check API token is configured
+        if: ${{ vars.PYPI_TRUSTED_PUBLISHING != 'true' }}
+        env:
+          PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          test -n "$PYPI_TOKEN" || {
+            echo 'Set PYPI_API_TOKEN or configure Trusted Publishing.'; exit 1;
+          }
+      - name: Publish package (API token)
+        if: ${{ vars.PYPI_TRUSTED_PUBLISHING != 'true' }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          verbose: true
+      - name: Publish package (Trusted Publishing)
+        if: ${{ vars.PYPI_TRUSTED_PUBLISHING == 'true' }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          verbose: true
+
+  salt:
+    needs: [build, layout-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Register release with KLayout Salt
+        run: |
+          curl --fail-with-body --silent --show-error --get \
+            'https://sami.klayout.org/register_request' \
+            --data-urlencode 'agree_terms=1' \
+            --data-urlencode 'mail=lukasc@ece.ubc.ca' \
+            --data-urlencode 'provider=5' \
+            --data-urlencode 'user=Lukas Chrostowski' \
+            --data-urlencode "url_path=siepic/SiEPIC_EBeam_PDK.git/tags/$GITHUB_REF_NAME/klayout"
