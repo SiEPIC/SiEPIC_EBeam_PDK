@@ -1,13 +1,28 @@
 """Regression tests for release automation, including Salt dependency versions."""
 import os
 import tempfile
+import subprocess
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import bump_version as mod
 
 
 class VersionTests(unittest.TestCase):
+    def test_remote_tags_without_history(self):
+        response = 'a'*40 + '\trefs/tags/v0.5.32\n' + 'b'*40 + '\trefs/tags/v2.0.3\n'
+        with patch.object(mod.subprocess, 'check_output', return_value=response) as call:
+            self.assertEqual(mod.remote_tags(), ['v0.5.32', 'v2.0.3'])
+            call.assert_called_once_with(
+                ['git', 'ls-remote', '--tags', '--refs', 'origin'],
+                text=True, timeout=60,
+            )
+        with patch.object(mod.subprocess, 'check_output',
+                          side_effect=subprocess.TimeoutExpired('git', 60)):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                mod.remote_tags()
+
     def test_release_versions(self):
         for kind, old, tag, expected in [
             ('tools', '0.5.31', 'v0.5.32', '0.5.33'),
@@ -27,12 +42,23 @@ class VersionTests(unittest.TestCase):
                         Path(init).parent.mkdir(parents=True)
                         Path(init).write_bytes(f'__version__ = "{old}"\r\n'.encode())
                     _, fields = mod.read_versions(kind)
-                    self.assertEqual(mod.next_version(fields, [tag], [old], 'patch'), expected)
-                    self.assertEqual(mod.next_version(fields, [tag], ['1.2.9'], 'minor'), '1.3.0')
-                    self.assertEqual(mod.next_version(fields, [tag], ['1.2.9'], 'major'), '2.0.0')
+                    self.assertEqual(mod.next_version(fields, [tag, 'v2.0.0', 'v2.0.3'], [old], 'patch', tag), expected)
+                    self.assertEqual(mod.next_version(fields, [tag], ['1.2.9'], 'minor', tag), '1.3.0')
+                    self.assertEqual(mod.next_version(fields, [tag], ['1.2.9'], 'major', tag), '2.0.0')
+                    self.assertEqual(
+                        mod.next_version(fields, [tag, 'v' + expected], [old], 'patch', tag),
+                        mod.render(mod.bump(mod.required(expected), 'patch')),
+                    )
+                    with self.assertRaisesRegex(ValueError, 'already tagged'):
+                        mod.next_version(fields, [tag, 'v1.0.0'], [old], 'major', tag)
+                    # CRLF is intentional in existing Salt XML; reproduce the CI check.
+                    subprocess.run(['git', 'init', '-q'], check=True)
+                    subprocess.run(['git', 'add', '.'], check=True)
                     with self.assertRaises(ValueError):
                         mod.check(kind, tag)
                     mod.update(fields, expected)
+                    subprocess.run(['git', '-c', 'core.whitespace=cr-at-eol',
+                                    'diff', '--check'], check=True)
                     self.assertEqual(mod.check(kind, 'v' + expected), expected)
                     self.assertEqual(Path(grain).read_bytes(), xml.replace(old, expected).encode())
                     if init:

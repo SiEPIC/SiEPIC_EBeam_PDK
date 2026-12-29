@@ -71,10 +71,36 @@ def pypi_versions(name):
     return [v for v in releases if parse(v)]
 
 
-def next_version(fields, tags, published, kind):
+def remote_tags():
+    """List remote tag names without fetching historical Git objects."""
+    refs = subprocess.check_output(
+        ['git', 'ls-remote', '--tags', '--refs', 'origin'],
+        text=True, timeout=60,
+    )
+    prefix = 'refs/tags/'
+    tags = []
+    for line in refs.splitlines():
+        _, ref = line.split('\t', 1)
+        if not ref.startswith(prefix):
+            raise ValueError(f'Unexpected tag ref: {ref}')
+        tags.append(ref[len(prefix):])
+    return tags
+
+
+def next_version(fields, tags, published, kind, latest_release):
+    # Historical Git tags can belong to a different numbering scheme.
+    # Only the latest published GitHub release, current metadata and actual
+    # PyPI releases establish the version baseline. Every tag remains reserved.
     known = [required(field[2]) for field in fields]
-    known.extend(v for name in [*tags, *published] if (v := parse(name)) is not None)
-    return render(bump(max(known), kind))
+    known.append(required(latest_release))
+    known.extend(v for name in published if (v := parse(name)) is not None)
+    reserved = {v for name in tags if (v := parse(name)) is not None}
+    candidate = bump(max(known), kind)
+    while candidate in reserved:
+        if kind != 'patch':
+            raise ValueError(f'v{render(candidate)} is already tagged; refusing to skip a {kind} version')
+        candidate = bump(candidate, 'patch')
+    return render(candidate)
 
 
 def update(fields, version):
@@ -107,6 +133,7 @@ def main():
     new = commands.add_parser('bump')
     new.add_argument('--kind', choices=['patch', 'minor', 'major'], required=True)
     new.add_argument('--preview', action='store_true')
+    new.add_argument('--latest-release', required=True, help='Latest published GitHub release tag')
     verify = commands.add_parser('check')
     verify.add_argument('--tag', required=True)
     args = parser.parse_args()
@@ -114,9 +141,9 @@ def main():
         print(check(args.repo, args.tag))
         return
     name, fields = read_versions(args.repo)
-    tags = subprocess.check_output(['git', 'tag', '--list'], text=True).splitlines()
+    tags = remote_tags()
     # Fail closed if PyPI is unavailable; do not guess a version.
-    version = next_version(fields, tags, pypi_versions(name), args.kind)
+    version = next_version(fields, tags, pypi_versions(name), args.kind, args.latest_release)
     if not args.preview:
         update(fields, version)
         check(args.repo, version)
