@@ -1,6 +1,7 @@
 """Regression tests for release automation, including Salt dependency versions."""
 import os
 import tempfile
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -27,12 +28,23 @@ class VersionTests(unittest.TestCase):
                         Path(init).parent.mkdir(parents=True)
                         Path(init).write_bytes(f'__version__ = "{old}"\r\n'.encode())
                     _, fields = mod.read_versions(kind)
-                    self.assertEqual(mod.next_version(fields, [tag], [old], 'patch'), expected)
-                    self.assertEqual(mod.next_version(fields, [tag], ['1.2.9'], 'minor'), '1.3.0')
-                    self.assertEqual(mod.next_version(fields, [tag], ['1.2.9'], 'major'), '2.0.0')
+                    self.assertEqual(mod.next_version(fields, [tag, 'v2.0.0', 'v2.0.3'], [old], 'patch', tag), expected)
+                    self.assertEqual(mod.next_version(fields, [tag], ['1.2.9'], 'minor', tag), '1.3.0')
+                    self.assertEqual(mod.next_version(fields, [tag], ['1.2.9'], 'major', tag), '2.0.0')
+                    self.assertEqual(
+                        mod.next_version(fields, [tag, 'v' + expected], [old], 'patch', tag),
+                        mod.render(mod.bump(mod.required(expected), 'patch')),
+                    )
+                    with self.assertRaisesRegex(ValueError, 'already tagged'):
+                        mod.next_version(fields, [tag, 'v1.0.0'], [old], 'major', tag)
+                    # CRLF is intentional in existing Salt XML; reproduce the CI check.
+                    subprocess.run(['git', 'init', '-q'], check=True)
+                    subprocess.run(['git', 'add', '.'], check=True)
                     with self.assertRaises(ValueError):
                         mod.check(kind, tag)
                     mod.update(fields, expected)
+                    subprocess.run(['git', '-c', 'core.whitespace=cr-at-eol',
+                                    'diff', '--check'], check=True)
                     self.assertEqual(mod.check(kind, 'v' + expected), expected)
                     self.assertEqual(Path(grain).read_bytes(), xml.replace(old, expected).encode())
                     if init:

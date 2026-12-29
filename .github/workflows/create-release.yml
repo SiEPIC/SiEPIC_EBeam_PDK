@@ -1,6 +1,10 @@
 name: Create SiEPIC Release
 
 on:
+  pull_request:
+    paths:
+      - '.github/scripts/**'
+      - '.github/workflows/create-release.yml'
   workflow_dispatch:
     inputs:
       bump:
@@ -23,7 +27,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate-version:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Run release regression tests
+        run: python .github/scripts/test_bump_version.py
+      - name: Preview patch version against live release history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest_release=$(gh release view --json tagName --jq '.tagName')
+          version=$(python .github/scripts/bump_version.py --repo pdk bump --kind patch --latest-release "$latest_release")
+          echo "Proposed patch release: v$version"
+          git -c core.whitespace=cr-at-eol diff --check
+
   create:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Require default branch
@@ -46,11 +75,14 @@ jobs:
         id: bump
         env:
           BUMP: ${{ inputs.bump }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(python .github/scripts/bump_version.py --repo pdk bump --kind "$BUMP")
+          latest_release=$(gh release view --json tagName --jq '.tagName')
+          version=$(python .github/scripts/bump_version.py --repo pdk bump --kind "$BUMP" --latest-release "$latest_release")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "## Proposed release: v$version" >> "$GITHUB_STEP_SUMMARY"
-          git diff --check
+          # The existing Salt XML uses CRLF; do not mistake CR for trailing whitespace.
+          git -c core.whitespace=cr-at-eol diff --check
           git diff --stat
       - name: Install packaging tools
         run: python -m pip install build twine
