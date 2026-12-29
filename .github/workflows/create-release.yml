@@ -22,8 +22,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: siepic-create-release
-  # One-time migration: retire the older stalled release workflows.
+  # Manual releases serialize; PR checks supersede only older checks for that PR.
+  group: ${{ github.event_name == 'pull_request' && format('siepic-release-validation-{0}', github.event.pull_request.number) || 'siepic-create-release' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
