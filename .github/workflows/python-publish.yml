@@ -4,30 +4,84 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing published release tag (required on the default branch)
+        required: false
+        type: string
+      target:
+        description: Publishing destination
+        required: true
+        type: choice
+        options: [both, pypi, salt]
+        default: both
 
 permissions:
   contents: read
 
 concurrency:
-  group: siepic-publish-${{ github.ref }}
+  group: siepic-publish-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
     steps:
-      - name: Require a published release tag
+      - name: Resolve an existing published release
+        id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          test "$GITHUB_REF_TYPE" = tag || { echo 'Select a release tag, not a branch.'; exit 1; }
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx false
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+            if [[ -n "$REQUESTED_TAG" && "$REQUESTED_TAG" != "$tag" ]]; then
+              echo 'Requested tag must match the workflow tag.'; exit 1
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+            tag="$REQUESTED_TAG"
+          else
+            echo 'Run from a release tag or the default branch.'; exit 1
+          fi
+          [[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo 'Specify an existing three-part release tag, e.g. v0.5.33.'; exit 1;
+          }
+          release=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,tagName)
+          jq -e --arg tag "$tag" '.isDraft == false and .tagName == $tag' <<< "$release" >/dev/null
+          # Pin the published tag to its commit, including annotated tags.
+          refs=$(timeout 60s git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$tag" "refs/tags/$tag^{}")
+          sha=$(awk -v ref="refs/tags/$tag^{}" '$2 == ref {print $1}' <<< "$refs")
+          if [[ -z "$sha" ]]; then
+            sha=$(awk -v ref="refs/tags/$tag" '$2 == ref {print $1}' <<< "$refs")
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo 'Cannot resolve release commit.'; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Publishing $tag ($sha)" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
       - uses: actions/checkout@v6
+        timeout-minutes: 5
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Verify versions match release tag
-        run: python .github/scripts/bump_version.py --repo pdk check --tag "$GITHUB_REF_NAME"
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: python .github/scripts/bump_version.py --repo pdk check --tag "$RELEASE_TAG"
       - name: Install packaging tools
         run: python -m pip install build twine
       - name: Build and validate distributions
@@ -45,12 +99,18 @@ jobs:
           if-no-files-found: error
 
   layout-tests:
+    needs: release
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       matrix:
         python: ['3.10', '3.11']
     steps:
       - uses: actions/checkout@v6
+        timeout-minutes: 5
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
@@ -60,8 +120,10 @@ jobs:
         run: python -m pytest klayout/siepic_ebeam_pdk
 
   pypi:
-    needs: [build, layout-tests]
+    needs: [release, build, layout-tests]
+    if: inputs.target != 'salt'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: pypi
     permissions:
       contents: read
@@ -71,36 +133,31 @@ jobs:
         with:
           name: python-distributions
           path: dist/
-      - name: Check API token is configured
-        if: ${{ vars.PYPI_TRUSTED_PUBLISHING != 'true' }}
-        env:
-          PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          test -n "$PYPI_TOKEN" || {
-            echo 'Set PYPI_API_TOKEN or configure Trusted Publishing.'; exit 1;
-          }
-      - name: Publish package (API token)
-        if: ${{ vars.PYPI_TRUSTED_PUBLISHING != 'true' }}
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
-          verbose: true
       - name: Publish package (Trusted Publishing)
-        if: ${{ vars.PYPI_TRUSTED_PUBLISHING == 'true' }}
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           verbose: true
 
   salt:
-    needs: [build, layout-tests]
+    needs: [release, build, layout-tests]
+    if: inputs.target != 'pypi'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Register release with KLayout Salt
+      - name: Register release with KLayout Salt (up to five attempts)
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
         run: |
-          curl --fail-with-body --silent --show-error --get \
+          # Four retries plus the initial attempt; curl retries transient
+          # network and HTTP 500/502/503/504 errors, not permanent 4xx errors.
+          # Do not follow the registration confirmation redirect automatically.
+          curl --retry 4 --retry-delay 10 --retry-max-time 300 \
+            --connect-timeout 15 --max-time 60 --fail-with-body \
+            --silent --show-error --get \
             'https://sami.klayout.org/register_request' \
             --data-urlencode 'agree_terms=1' \
             --data-urlencode 'mail=lukasc@ece.ubc.ca' \
             --data-urlencode 'provider=5' \
             --data-urlencode 'user=Lukas Chrostowski' \
-            --data-urlencode "url_path=siepic/SiEPIC_EBeam_PDK.git/tags/$GITHUB_REF_NAME/klayout"
+            --data-urlencode "url_path=siepic/SiEPIC_EBeam_PDK.git/tags/$RELEASE_TAG/klayout"
+          echo "Salt registration request accepted for $RELEASE_TAG; verify the index and any confirmation email." >> "$GITHUB_STEP_SUMMARY"
