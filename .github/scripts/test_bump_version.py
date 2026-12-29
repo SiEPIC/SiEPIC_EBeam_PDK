@@ -3,12 +3,26 @@ import os
 import tempfile
 import subprocess
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import bump_version as mod
 
 
 class VersionTests(unittest.TestCase):
+    def test_remote_tags_without_history(self):
+        response = 'a'*40 + '\trefs/tags/v0.5.32\n' + 'b'*40 + '\trefs/tags/v2.0.3\n'
+        with patch.object(mod.subprocess, 'check_output', return_value=response) as call:
+            self.assertEqual(mod.remote_tags(), ['v0.5.32', 'v2.0.3'])
+            call.assert_called_once_with(
+                ['git', 'ls-remote', '--tags', '--refs', 'origin'],
+                text=True, timeout=60,
+            )
+        with patch.object(mod.subprocess, 'check_output',
+                          side_effect=subprocess.TimeoutExpired('git', 60)):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                mod.remote_tags()
+
     def test_release_versions(self):
         for kind, old, tag, expected in [
             ('tools', '0.5.31', 'v0.5.32', '0.5.33'),

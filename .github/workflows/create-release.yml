@@ -19,23 +19,26 @@ on:
         default: true
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 concurrency:
   group: siepic-create-release
-  cancel-in-progress: false
+  # One-time migration: retire the older stalled release workflows.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   validate-version:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v6
+        timeout-minutes: 5
         with:
-          fetch-depth: 0
+          fetch-depth: 1
+          fetch-tags: false
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -43,6 +46,7 @@ jobs:
       - name: Run release regression tests
         run: python .github/scripts/test_bump_version.py
       - name: Preview patch version against live release history
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -54,6 +58,10 @@ jobs:
   create:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: write
     steps:
       - name: Require default branch
         env:
@@ -63,8 +71,10 @@ jobs:
             echo 'Run from the default branch only.'; exit 1;
           }
       - uses: actions/checkout@v6
+        timeout-minutes: 5
         with:
-          fetch-depth: 0
+          fetch-depth: 1
+          fetch-tags: false
           ref: ${{ github.event.repository.default_branch }}
       - uses: actions/setup-python@v6
         with:
@@ -72,6 +82,7 @@ jobs:
       - name: Test release version script
         run: python .github/scripts/test_bump_version.py
       - name: Calculate and synchronize version
+        timeout-minutes: 5
         id: bump
         env:
           BUMP: ${{ inputs.bump }}

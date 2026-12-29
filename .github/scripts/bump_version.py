@@ -71,6 +71,22 @@ def pypi_versions(name):
     return [v for v in releases if parse(v)]
 
 
+def remote_tags():
+    """List remote tag names without fetching historical Git objects."""
+    refs = subprocess.check_output(
+        ['git', 'ls-remote', '--tags', '--refs', 'origin'],
+        text=True, timeout=60,
+    )
+    prefix = 'refs/tags/'
+    tags = []
+    for line in refs.splitlines():
+        _, ref = line.split('\t', 1)
+        if not ref.startswith(prefix):
+            raise ValueError(f'Unexpected tag ref: {ref}')
+        tags.append(ref[len(prefix):])
+    return tags
+
+
 def next_version(fields, tags, published, kind, latest_release):
     # Historical Git tags can belong to a different numbering scheme.
     # Only the latest published GitHub release, current metadata and actual
@@ -125,7 +141,7 @@ def main():
         print(check(args.repo, args.tag))
         return
     name, fields = read_versions(args.repo)
-    tags = subprocess.check_output(['git', 'tag', '--list'], text=True).splitlines()
+    tags = remote_tags()
     # Fail closed if PyPI is unavailable; do not guess a version.
     version = next_version(fields, tags, pypi_versions(name), args.kind, args.latest_release)
     if not args.preview:
